@@ -2244,6 +2244,37 @@ body {
   white-space: nowrap;
   border: 0;
 }
+
+/* ===== iPad / сенсорные устройства (десктоп с мышью не затронут) ===== */
+@media (pointer: coarse) {
+  html, body {
+    position: fixed;
+    inset: 0;
+    -webkit-text-size-adjust: 100%;
+    -webkit-touch-callout: none;
+  }
+  body, #app, #canvasWrap, #sidebar, .btn {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  input, textarea { -webkit-user-select: text; user-select: text; font-size: 16px; }
+  #app { height: 100dvh; }
+  /* Крупные цели нажатия (>=44px) */
+  .btn, .lb-seg-btn, .lb-add, .lb-play, .lb-x, .menu-main-btn,
+  .mute-toggle-btn, .menu-arrow-btn, .online-modal-close { min-height: 48px; min-width: 48px; }
+  .chain-star { min-width: 44px; min-height: 44px; }
+  .sidebar-actions { gap: 8px; }
+  .sidebar-actions .btn { width: auto; min-width: 56px; flex: 1 1 auto; text-align: center; }
+  #sidebar { padding-bottom: calc(14px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+}
+
+/* iPad в портрете: поле сверху на всю ширину, панель действий снизу */
+@media (pointer: coarse) and (orientation: portrait) {
+  #app { width: 100vw; flex-direction: column; }
+  #canvasWrap { width: 100%; }
+  #sidebar { width: 100%; max-width: none; height: min(36dvh, 360px); border-left: none; border-top: 2px solid var(--grid); }
+}
 </style>
 </head>
 <body>

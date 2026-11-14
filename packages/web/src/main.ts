@@ -343,6 +343,11 @@ const AI_PERSONAS = {
     }
   };
 
+  /** Сенсорный основной указатель (iPad/планшеты): включает экранные дубли горячих клавиш. */
+  function isCoarsePointer() {
+    return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  }
+
   function isMobileDevice() {
     return (
       window.matchMedia("(max-width: 860px)").matches ||
@@ -1152,8 +1157,23 @@ const AI_PERSONAS = {
 
       this.canvas.addEventListener("contextmenu", (event) => {
         event.preventDefault();
+        // На сенсорных экранах долгое нажатие вызывает contextmenu — это не
+        // должно пропускать ход юнита; для этого есть экранная кнопка.
+        if (isCoarsePointer()) return;
         this.skipSelected();
       });
+
+      // iPad: размер поля зависит от панели Safari/ориентации/Split View, а
+      // resize приходит не всегда — следим за контейнером и visualViewport.
+      if (isCoarsePointer()) {
+        const refit = () => this.applyResponsiveCanvasSize();
+        if (typeof ResizeObserver === "function") {
+          const wrap = this.canvasWrap || this.canvas.parentElement;
+          if (wrap) new ResizeObserver(refit).observe(wrap);
+        }
+        window.visualViewport?.addEventListener("resize", refit);
+        window.addEventListener("orientationchange", () => setTimeout(refit, 250));
+      }
 
       document.addEventListener("keydown", (event) => {
         const active = document.activeElement;
@@ -1422,6 +1442,10 @@ const AI_PERSONAS = {
         }
         if (action === "skip") {
           this.skipSelected();
+          return;
+        }
+        if (action === "cancel-selection") {
+          this.cancelSelection();
           return;
         }
         if (action === "end-turn") {
@@ -6738,6 +6762,11 @@ const AI_PERSONAS = {
       }
       if (humanTurn && !waitingWeaponEquip && this.winner === null) {
         html += '<button class="btn" data-action="end-turn" aria-label="' + tr('Пропустить ход') + '" title="' + tr('Пропустить ход') + '">⏭</button>';
+        // Сенсорный режим: экранные дубли Esc (отмена) и Space (пропуск юнита).
+        if (isCoarsePointer() && this.selectedUnit && this.selectedUnit.player === this.currentPlayer) {
+          html += '<button class="btn secondary" data-action="cancel-selection" aria-label="' + tr('Отмена') + '" title="' + tr('Отмена') + '">✖ ' + tr('Отмена') + '</button>';
+          html += '<button class="btn secondary" data-action="skip" aria-label="' + tr('Пропустить юнита') + '" title="' + tr('Пропустить юнита') + '">⏸ ' + tr('Юнит пас') + '</button>';
+        }
       }
       // Threat-zone toggle removed: tapping any unit (including an enemy) now
       // shows its reach directly, which covers the same need without a button.

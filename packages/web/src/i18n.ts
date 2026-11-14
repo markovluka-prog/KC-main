@@ -141,6 +141,8 @@ const EN: Record<string, string> = {
   'Активаций осталось: {n}': 'Activations left: {n}',
   'Отменить': 'Undo',
   'Пропустить ход': 'End turn',
+  'Пропустить юнита': 'Skip unit',
+  'Юнит пас': 'Skip unit',
   'Угрозы': 'Threats',
   'Щит {p} активен': '{p} shield active',
   'Небо огня {p} активно': 'Sky of Fire {p} active',
