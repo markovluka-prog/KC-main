@@ -616,10 +616,13 @@ export function unitDanger(s: GameState, u: SerializedUnit, tm: ThreatMap, suppo
 export function totalDanger(s: GameState, p: Player, tm: ThreatMap, support?: ThreatMap): number {
   let d = 0;
   const load = new Map<number, number>();
+  const farKills: number[] = [];
   for (const u of alive(s, p)) {
     const warder = u.wardedBy != null ? s.units.find((m) => m.id === u.wardedBy && m.hp > 0) : undefined;
     if (!warder) {
-      d += unitDanger(s, u, tm, support);
+      const x = unitDanger(s, u, tm, support);
+      if (tm.farF[facingIdx(u)]![idx(u.row, u.col)]! >= u.hp + u.armor) farKills.push(x);
+      else d += x;
       continue;
     }
     const dmg = threatOn(tm, u);
@@ -630,7 +633,56 @@ export function totalDanger(s: GameState, p: Player, tm: ThreatMap, support?: Th
     const energy = warder.energy ?? 0;
     d += sum > energy ? unitWorth(warder) + ENERGY_WORTH * energy : ENERGY_WORTH * sum * 0.5;
   }
+  // Издалека (маг, катапульта) за ход убивают по одному: маг тратит на удар
+  // всю энергию. Раньше в зоне мага «гибли» все сразу, и удар по магу врага,
+  // снижавший его энергию, «спасал» их всех — ИИ менял 17 энергии на 5
+  // (партия 101) и проигрывал дуэль магов.
+  if (farKills.length) {
+    let slots = alive(s, other(p)).filter((e) => e.type === 'mage' || e.type === 'catapult').length;
+    farKills.sort((a, b) => b - a);
+    for (const v of farKills) d += slots-- > 0 ? v : SPARE_FAR_KILL * v;
+  }
   return d;
+}
+
+/** Доля ценности тех, кого издалека убить не успеют (враг выбирает цель). */
+const SPARE_FAR_KILL = 0.15;
+
+/**
+ * Дуэль магов на два хода вперёд. Маг под своим щитом гибнет, когда удар
+ * больше его энергии. Карта угроз смотрит на один ответ врага, а маг врага,
+ * подзаряжаясь от своих (+5 за ход сверх восстановления), обгоняет нашего
+ * через ход: партия 101 — наш маг потратил 17 энергии на удар на 5 издалека
+ * и через ход погиб. Здесь: сколько маг врага сможет ударить через ход
+ * (два восстановления + подзарядка) против нашей энергии к тому моменту.
+ * Штраф растёт с нехваткой.
+ */
+const MAGE_DUEL_EXTRA = 3;
+
+export function mageDuelRisk(s: GameState, p: Player): number {
+  const foes = alive(s, other(p)).filter((u) => u.type === 'mage');
+  if (!foes.length) return 0;
+  let r = 0;
+  for (const m of alive(s, p)) {
+    if (m.type !== 'mage') continue;
+    const shield = Math.min(m.maxEnergy ?? MAGE_MAX_ENERGY, (m.energy ?? 0) + MAGE_ENERGY_REGEN_PER_TURN);
+    let worst = 0;
+    for (const e of foes) {
+      const charge = Math.min(
+        e.maxEnergy ?? MAGE_MAX_ENERGY,
+        (e.energy ?? 0) + 2 * MAGE_ENERGY_REGEN_PER_TURN + MAGE_DRAIN_ENERGY_PER_HP,
+      );
+      // Маг врага подойдёт на 2 клетки.
+      const dist = Math.max(0, Math.max(Math.abs(m.row - e.row), Math.abs(m.col - e.col)) - e.maxMoves);
+      worst = Math.max(worst, charge - dist);
+    }
+    const guard = m.wardedBy === m.id ? shield : 0;
+    const deficit = worst - guard - (m.hp - 1);
+    // Живой маг решает партию (арена: с ним выигрываем, без него теряем всех),
+    // поэтому штраф больше его ценности и начинается с запасом в 2 энергии.
+    if (deficit > -2) r += (unitWorth(m) + MAGE_DUEL_EXTRA) * Math.min(1, (deficit + 2) / 4);
+  }
+  return r;
 }
 
 // ---------------------------------------------------------------- узкие места

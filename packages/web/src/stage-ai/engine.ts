@@ -37,6 +37,7 @@ import {
   raceOf,
   threatMap,
   totalDanger,
+  mageDuelRisk,
   type PathInfo,
   type Race,
   type ThreatMap,
@@ -138,7 +139,7 @@ export function scoreAll(
   const { op } = ctx;
   const tm0 = threatMap(s, op);
   const myTm0 = threatMap(s, me, false);
-  const danger0 = totalDanger(s, me, tm0, myTm0);
+  const danger0 = totalDanger(s, me, tm0, myTm0) + mageDuelRisk(s, me);
   const pressure0 = totalDanger(s, op, farOnly(myTm0), tm0);
   const matMe0 = material(s, me);
   const matOp0 = material(s, op);
@@ -174,12 +175,16 @@ export function scoreAll(
     const mat = material(s2, me) - matMe0 - (material(s2, op) - matOp0);
     const opTm = threatMap(s2, op);
     const myTm = threatMap(s2, me, false);
-    const risk = -(totalDanger(s2, me, opTm, myTm) - danger0);
+    const risk = -(totalDanger(s2, me, opTm, myTm) + mageDuelRisk(s2, me) - danger0);
     // Зеркало риска: сколько ценности врага я смогу снять следующим ходом
     // УДАРОМ ИЗДАЛЕКА (маг, катапульта). Это ведёт мага на дистанцию удара по
     // магу врага под щитом. Ближний бой сюда не входит: с ним давление тянуло
     // под удар всю армию и в арене играло хуже.
-    const pressure = totalDanger(s2, op, farOnly(myTm), opTm) - pressure0;
+    // Только прибавка: угрозу «убить всех в зоне» маг всё равно не исполнит
+    // (за ход — один удар), а штраф за её потерю запрещал тратить энергию на
+    // настоящий удар. Партия 101: маг не убил мага врага (удар 11 при щите 5),
+    // потому что «давление» падало на 28. Цену энергии и так считает материал.
+    const pressure = Math.max(0, totalDanger(s2, op, farOnly(myTm), opTm) - pressure0);
     let econ = 0;
     if (a.kind === 'craft') econ = cfg.wCraft;
     else if (a.kind === 'craft-armor') econ = cfg.wCraftArmor;

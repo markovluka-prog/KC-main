@@ -10,7 +10,7 @@ import {
   type SerializedUnit,
   type TerrainCell,
 } from '@kc/game-rules';
-import { idx, pathInfo, raceOf, threatMap, totalDanger, unitTurns } from '../analyze.js';
+import { idx, mageDuelRisk, pathInfo, raceOf, threatMap, threatOn, totalDanger, unitTurns } from '../analyze.js';
 import { DEFAULT_CONFIG } from '../config.js';
 import { chooseTurn, explainTurn } from '../engine.js';
 
@@ -139,6 +139,28 @@ describe('этап 1: гонка и пути', () => {
     // Под угрозой страж целиком (ценность мага ≥ 2), а не «по 8 энергии».
     expect(totalDanger(s, 2, tm)).toBeGreaterThan(2);
   });
+
+  it('маг издалека убивает за ход одного: в зоне удара «гибнет» один, а не все', () => {
+    // Партия 101: удар по магу врага, снижавший его энергию, «спасал» сразу
+    // всех в зоне — ИИ менял 17 своей энергии на 5 чужой и проигрывал дуэль.
+    const mage = mk({ id: 1, player: 1, type: 'mage', row: 4, col: 9, energy: 20, maxEnergy: 20 });
+    const knights = Array.from({ length: 5 }, (_, k) => mk({ id: 10 + k, player: 2, type: 'knight', row: 10, col: 5 + 2 * k }));
+    const s = state([mage, ...knights]);
+    s.turnNumber = 9;
+    const tm = threatMap(s, 1);
+    for (const k of knights) expect(threatOn(tm, k)).toBeGreaterThanOrEqual(7);
+    const d = totalDanger(s, 2, tm);
+    expect(d).toBeGreaterThan(3.5);
+    expect(d).toBeLessThan(2 * 3.5);
+  });
+
+  it('дуэль магов: потратить всю энергию под носом у мага врага — опасно', () => {
+    const foe = mk({ id: 1, player: 1, type: 'mage', row: 4, col: 9, energy: 10, maxEnergy: 20, wardedBy: 1, warding: [1] });
+    const full = mk({ id: 2, player: 2, type: 'mage', row: 14, col: 9, energy: 20, maxEnergy: 20, wardedBy: 2, warding: [2] });
+    const empty = { ...full, energy: 0 };
+    expect(mageDuelRisk(state([foe, full]), 2)).toBe(0);
+    expect(mageDuelRisk(state([foe, empty]), 2)).toBeGreaterThan(4);
+  });
 });
 
 describe('этап 3: план хода', () => {
@@ -181,8 +203,9 @@ describe('этап 3: план хода', () => {
 
   it('маг идёт на дистанцию удара по магу врага под щитом, у которого мало энергии', () => {
     // Расстояние 16: убить в этот ход нельзя (удар на 6 стоит 6 + 15 > 20 даже
-    // после шага). Два шага вперёд (14) — и следующим ходом удар на 6 > 5
-    // энергии пробьёт щит. Туда маг должен идти ради «давления».
+    // после шага). Маг сближается ради «давления», но без щита не рвётся
+    // вперёд на 2 клетки: маг врага за ход подзарядится и ударит первым
+    // (дуэль магов, mageDuelRisk).
     const enemyMage = mk({ id: 2, player: 2, type: 'mage', row: 18, col: 10, energy: 5, maxEnergy: 20 });
     enemyMage.wardedBy = 2;
     enemyMage.warding = [2];
@@ -195,8 +218,8 @@ describe('этап 3: план хода', () => {
     s.turnNumber = 7;
     const d = chooseTurn(s, 1, cfg);
     const mm = d.plan.end.units.find((u) => u.id === 1)!;
-    expect(Math.max(Math.abs(18 - mm.row), Math.abs(10 - mm.col)), explainTurn(s, d)).toBeLessThanOrEqual(14);
-    expect(d.plan.steps.some((st) => st.scored.parts.pressure > 3), explainTurn(s, d)).toBe(true);
+    expect(Math.max(Math.abs(18 - mm.row), Math.abs(10 - mm.col)), explainTurn(s, d)).toBeLessThan(16);
+    expect(d.plan.steps.some((st) => st.scored.parts.pressure > 0), explainTurn(s, d)).toBe(true);
   });
 
   it('объяснение показывает строки как на экране', () => {
