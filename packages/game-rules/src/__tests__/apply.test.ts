@@ -1610,18 +1610,21 @@ describe('throw-rock', () => {
     expect(res.value.terrain).toHaveLength(0);
   });
 
-  it('rejects the dead zone, castle approach, and non-catapults', () => {
+  it('rejects the dead zone and non-catapults', () => {
     const s = startState([
       mkUnit({ id: 1, player: 1, type: 'catapult', row: 10, col: 2 }),
       mkUnit({ id: 2, player: 1, type: 'knight', row: 12, col: 2 }),
     ]);
     const near = applyAction(s, { kind: 'throw-rock', unitId: 1, row: 10, col: 3 }, mulberry32(1));
     expect(near.ok).toBe(false);
-    const gate = startState([mkUnit({ id: 1, player: 1, type: 'catapult', row: 2, col: 4 })]);
-    const atGate = applyAction(gate, { kind: 'throw-rock', unitId: 1, row: 5, col: 8 }, mulberry32(1));
-    expect(atGate.ok).toBe(false);
     const knight = applyAction(s, { kind: 'throw-rock', unitId: 2, row: 12, col: 6 }, mulberry32(1));
     expect(knight.ok).toBe(false);
+  });
+
+  it('can cut any line, even a castle gate', () => {
+    const gate = startState([mkUnit({ id: 1, player: 1, type: 'catapult', row: 2, col: 5 })]);
+    const atGate = applyAction(gate, { kind: 'throw-rock', unitId: 1, row: 5, col: 8 }, mulberry32(1));
+    expect(atGate.ok).toBe(true);
   });
 
   it('cannot bury a construction site or dropped loot', () => {

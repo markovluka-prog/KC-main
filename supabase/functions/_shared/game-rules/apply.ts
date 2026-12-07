@@ -1973,28 +1973,11 @@ function applyBuild(
   return ok(next, events);
 }
 
-/** Rows kept clear in front of each castle gate — boulders may not seal a keep. */
-const ROCK_CASTLE_APPROACH = 2;
-
-/**
- * True when (row,col) lies in a castle footprint or the approach strip in
- * front of its gate — the band where a catapult may not drop a boulder.
- * Orientation-free (both ends of the board are covered), so the client can
- * use it on its physical board unchanged.
- */
-export function isRockForbiddenZone(row: number, col: number, castleCols: readonly number[]): boolean {
-  return castleCols.some(
-    (cc) =>
-      col >= cc &&
-      col < cc + 4 &&
-      (row < 5 + ROCK_CASTLE_APPROACH || row >= ROWS - 5 - ROCK_CASTLE_APPROACH),
-  );
-}
-
 /**
  * Whether a catapult may aim a boulder at (row,col): empty ground (or an
  * existing rock, which it shatters), never a unit, tower, river, bridge,
- * mountain, construction site, dropped loot, or the castle approach zone.
+ * mountain, construction site or dropped loot. Castles and their approach are
+ * fair game: a boulder may cut any line, including a keep's gate.
  */
 export function rockTargetAllowed(state: GameState, row: number, col: number): boolean {
   if (!insideBoard(row, col)) return false;
@@ -2009,7 +1992,7 @@ export function rockTargetAllowed(state: GameState, row: number, col: number): b
   }
   if ((state.constructions ?? []).some((c) => c.row === row && c.col === col)) return false;
   if ((state.droppedBackpacks ?? []).some((d) => d.row === row && d.col === col)) return false;
-  return !isRockForbiddenZone(row, col, [state.castleP1Col, state.castleP2Col]);
+  return true;
 }
 
 function applyThrowRock(

@@ -71,7 +71,6 @@ import {
   BUILD_WORK_TOTAL,
   BUILD_COST_PER_TURN,
   BRIDGE_MAX_DURABILITY,
-  isRockForbiddenZone,
 } from '@kc/game-rules';
 // Storage adapter lives in a separate sub-path so the main barrel stays
 // localStorage-free (Phase 1.5 S1 — server bundle can import only the main
@@ -2396,7 +2395,7 @@ const AI_PERSONAS = {
   ┗━━━┻━━━┻━━━┻━━━┻━━━┛</pre>
 
       <h4>🪨 Катапульта и постройки</h4>
-      <p><strong>🪨 Катапульта — атака (1 очко):</strong> бьёт по клетке на дистанции 3–6 (мёртвая зона ближе 3), без учёта препятствий. Вместо удара по юниту может за то же 1 очко кинуть валун на ПУСТУЮ клетку в том же радиусе — она превращается в непроходимую скалу (перекрыть проход/дверь замка нельзя — рядом с замками и на реке/мосту/башне, стройке и лежащих предметах камни не сажают). Попадание тем же выстрелом по уже стоящей скале разбивает её обратно в свободную землю</p>
+      <p><strong>🪨 Катапульта — атака (1 очко):</strong> бьёт по клетке на дистанции 3–6 (мёртвая зона ближе 3), без учёта препятствий. Вместо удара по юниту может за то же 1 очко кинуть валун на ПУСТУЮ клетку в том же радиусе — она превращается в непроходимую скалу (перекрыть можно любой проход, в том числе у замка; только на реке/мосту/башне, стройке и лежащих предметах камни не сажают). Попадание тем же выстрелом по уже стоящей скале разбивает её обратно в свободную землю</p>
 
       <p><strong>🏗 Постройка (только 🛡 Рыцарь)</strong></p>
       <p>Встаньте вплотную (по прямой) к цели и потратьте весь ход (ровно 2 очка) — стройка требует 2 таких хода подряд (можно разными рыцарями):</p>
@@ -2549,7 +2548,7 @@ const AI_PERSONAS = {
   ┗━━━┻━━━┻━━━┻━━━┻━━━┛</pre>
 
       <h4>🪨 Catapult & building</h4>
-      <p><strong>🪨 Catapult — attack (1 point):</strong> hits a cell at distance 3–6 (dead zone under 3), ignoring obstacles. Instead of hitting a unit, it can spend that same 1 point to hurl a boulder onto an EMPTY cell in the same range — it becomes impassable rock terrain (castles and their approach are off-limits, as are river/bridge/tower cells, build sites and dropped loot). Hitting an existing boulder with the same shot shatters it back into open ground</p>
+      <p><strong>🪨 Catapult — attack (1 point):</strong> hits a cell at distance 3–6 (dead zone under 3), ignoring obstacles. Instead of hitting a unit, it can spend that same 1 point to hurl a boulder onto an EMPTY cell in the same range — it becomes impassable rock terrain (any path can be cut, castle gates included; only river/bridge/tower cells, build sites and dropped loot are off-limits). Hitting an existing boulder with the same shot shatters it back into open ground</p>
 
       <p><strong>🏗 Building (🛡 Knight only)</strong></p>
       <p>Stand orthogonally adjacent to the target and spend your whole turn (exactly 2 points) — a build takes 2 such turns in a row (any knight can contribute):</p>
@@ -9324,21 +9323,10 @@ const AI_PERSONAS = {
           if (getConstructions().some((k) => k.row === r && k.col === c)) continue;
           if (this.droppedBackpacks.some((d) => d.row === r && d.col === c)) continue;
           // Castle footprints stay clear too.
-          if (this.isInsideCastleZone(r, c)) continue;
           out.push({ row: r, col: c });
         }
       }
       return out;
-    }
-
-    /**
-     * True when (row,col) is inside a castle footprint OR in the approach strip
-     * directly in front of its gate. Boulders are banned from both: sealing the
-     * doorway would trap the defender's army in its own keep with no counter.
-     */
-    isInsideCastleZone(row, col) {
-      // Shared with the server reducer's throw-rock validation.
-      return isRockForbiddenZone(row, col, [getCastleP1Col(), getCastleP2Col()]);
     }
 
     /** Enter/leave rock-throwing aim mode for the selected catapult. */

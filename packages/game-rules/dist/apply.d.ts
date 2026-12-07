@@ -217,16 +217,10 @@ export declare function occupiesEnemyCastle(state: GameState, player: Player): b
  */
 export declare function endTurn(state: GameState): GameState;
 /**
- * True when (row,col) lies in a castle footprint or the approach strip in
- * front of its gate — the band where a catapult may not drop a boulder.
- * Orientation-free (both ends of the board are covered), so the client can
- * use it on its physical board unchanged.
- */
-export declare function isRockForbiddenZone(row: number, col: number, castleCols: readonly number[]): boolean;
-/**
  * Whether a catapult may aim a boulder at (row,col): empty ground (or an
  * existing rock, which it shatters), never a unit, tower, river, bridge,
- * mountain, construction site, dropped loot, or the castle approach zone.
+ * mountain, construction site or dropped loot. Castles and their approach are
+ * fair game: a boulder may cut any line, including a keep's gate.
  */
 export declare function rockTargetAllowed(state: GameState, row: number, col: number): boolean;
 export {};
