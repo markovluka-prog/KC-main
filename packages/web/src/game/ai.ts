@@ -51,6 +51,7 @@ import type { WorkerState } from './ai-worker-protocol.ts';
 import { recordAiTurn } from './ai-log.js';
 import { beamPlanFor, snapshotGameState, toPlanEntry } from './beam-bridge.js';
 import { beamPoolSupported, planTurnInPool } from './beam-pool.js';
+import { requestStagePlan, stageAIEnabled } from '../stage-ai/bridge.js';
 import { applyAction as rulesApply, generateActionsForPlayer, mulberry32 as rulesRng, applyFacingDamage, baseWeightsFor, facingOf, facingToward, scaleWeights, turnCost, winChance, type Facing, type ServerAction, type GameState } from '@kc/game-rules';
 import {
   assignRoles,
@@ -944,6 +945,9 @@ export class AIPlayer {
     this.beamGen++;
     this.beamBusy = false;
     this.beamPlan = null;
+    this.stageGen++;
+    this.stageBusy = false;
+    this.stagePlan = null;
     this.strategyCache.clear();
     this.turnPlan = null;
     this.strategy = null;
@@ -1228,7 +1232,7 @@ export class AIPlayer {
     // frame-sliced search, while the off-thread worker leaves it null and tracks
     // its own in-flight state in `workerBusy`. Checking only the former let the
     // watchdog kill every worker-backed turn after WATCHDOG_MAX_STALL frames.
-    if (this.mctsRoot !== null || this.workerBusy || this.beamBusy) {
+    if (this.mctsRoot !== null || this.workerBusy || this.beamBusy || this.stageBusy) {
       this.watchdogStall = 0;
     } else {
       const sig = this.progressSignature();
@@ -1355,6 +1359,20 @@ export class AIPlayer {
       // scripts/ladder.mjs): beam + playouts on a pool of workers. Before this
       // it was only a fallback behind the MCTS worker below, so the browser
       // never actually played the levels the ladder measured.
+      //
+      // Новый поэтапный ИИ (src/stage-ai) — по умолчанию вместо всего ниже.
+      // Старый включается через localStorage 'kc.aiEngine' = 'legacy'.
+      if (stageAIEnabled()) {
+        const plan = this.consumeStagePlan();
+        if (plan === null) return; // думает в воркере — продолжаем рисовать
+        if (plan.length === 0) {
+          game.forceEndTurn();
+          return;
+        }
+        this.turnPlan = plan;
+        AIPlayer.tallyPlan(this.turnPlan);
+        return;
+      }
       if (this.config.useBeamSearch) {
         const plan = this.consumeBeamPlan();
         if (plan === null) return; // still thinking — keep painting
@@ -5627,6 +5645,35 @@ export class AIPlayer {
   private beamGen = 0;
 
   /** The beam/rollout plan for this turn from the worker pool (null while thinking). */
+  // Поэтапный ИИ (src/stage-ai) в воркере — та же схема, что у beam ниже.
+  private stagePlan: PlanEntry[] | null = null;
+  private stageBusy = false;
+  private stageGen = 0;
+
+  private consumeStagePlan(): PlanEntry[] | null {
+    if (this.stagePlan !== null) {
+      const plan = this.stagePlan;
+      this.stagePlan = null;
+      this.stageBusy = false;
+      this.thinkProgress = null;
+      return plan;
+    }
+    if (this.stageBusy) return null;
+    const gen = ++this.stageGen;
+    this.stageBusy = true;
+    this.thinkProgress = 0;
+    this.game.renderSidebar();
+    requestStagePlan(this.game, this.player, String(this.difficulty))
+      .then((plan) => {
+        if (gen === this.stageGen) this.stagePlan = plan;
+      })
+      .catch((err: unknown) => {
+        console.error('Поэтапный ИИ упал, ход пропущен', err);
+        if (gen === this.stageGen) this.stagePlan = [];
+      });
+    return null;
+  }
+
   private consumeBeamPlan(): PlanEntry[] | null {
     if (this.beamPlan !== null) {
       const plan = this.beamPlan;
