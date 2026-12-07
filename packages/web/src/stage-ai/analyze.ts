@@ -33,6 +33,10 @@ import {
   castleColFor,
   castleRowFor,
   inCastleZone,
+  BACK_DAMAGE_MULTIPLIER,
+  FACINGS,
+  SIDE_DAMAGE_MULTIPLIER,
+  facingOf,
   type GameState,
   type Player,
   type SerializedUnit,
@@ -380,11 +384,14 @@ export function material(s: GameState, p: Player): number {
 /** Сколько урона враг `attacker` может нанести в клетку в свой следующий ход. */
 export interface ThreatMap {
   attacker: Player;
-  /** Сумма 3 сильнейших ударов в клетку. */
+  /** Сумма 3 сильнейших ударов в клетку (без учёта, куда смотрит цель). */
   dmg: Float32Array;
   /** Сильнейший удар издалека (маг, катапульта): стрелок при этом не
    *  подходит к цели и сам под ответный удар не встаёт. */
   far: Float32Array;
+  /** То же для цели, смотрящей в FACINGS[k]: удар сбоку ×1.25, в спину ×2. */
+  dmgF: Float32Array[];
+  farF: Float32Array[];
 }
 
 const threatCache = new Map<string, ThreatMap>();
@@ -397,24 +404,52 @@ function attackerKey(s: GameState, p: Player): string {
   return k + terrainOf(s).key;
 }
 
-export function threatMap(s: GameState, attacker: Player): ThreatMap {
-  const key = attackerKey(s, attacker);
+/**
+ * `full=false` — облегчённая карта для «поддержки» и «давления»: слои по
+ * взглядам считаются только для дальних ударов (маг, катапульта), остальное —
+ * только базовый слой. Её пересчитывают для каждого кандидата хода, поэтому
+ * экономия здесь втрое ускоряет ход ИИ.
+ */
+export function threatMap(s: GameState, attacker: Player, full = true): ThreatMap {
+  const key = attackerKey(s, attacker) + (full ? '' : '#lite');
   const hit = threatCache.get(key);
   if (hit) return hit;
   const t = terrainOf(s);
   const occ = new Uint8Array(N);
   for (const u of s.units) if (u.hp > 0 && u.player === attacker) occ[idx(u.row, u.col)] = 1;
-  const top: Float32Array[] = [new Float32Array(N), new Float32Array(N), new Float32Array(N)];
-  const per = new Float32Array(N);
-  const far = new Float32Array(N);
+  // Слой 0 — без учёта взгляда цели, слои 1..4 — цель смотрит в FACINGS[k-1].
+  const L = 1 + FACINGS.length;
+  const layers = (): Float32Array[] => Array.from({ length: L }, () => new Float32Array(N));
+  const top: Float32Array[][] = [layers(), layers(), layers()];
+  const per = layers();
+  const far = layers();
+  // Откуда бьёт текущий юнит — от этого зависит, в бок или в спину удар.
+  let fromR = 0;
+  let fromC = 0;
+  let withFacing = full;
   const mark = (r: number, c: number, d: number): void => {
     if (r < 0 || r >= ROWS || c < 0 || c >= COLS || d <= 0) return;
     const i = idx(r, c);
-    if (d > per[i]!) per[i] = d;
+    if (d > per[0]![i]!) per[0]![i] = d;
+    if (!withFacing) return;
+    // Половина клетки цели, откуда пришёл удар (как halfOf в facing.ts):
+    // знак проекции вектора «цель → стрелок» на направление взгляда.
+    const dr = fromR - r;
+    const dc = fromC - c;
+    if (dr === 0 && dc === 0) return;
+    const side = Math.max(1, Math.round(d * SIDE_DAMAGE_MULTIPLIER));
+    const back = Math.max(1, Math.round(d * BACK_DAMAGE_MULTIPLIER));
+    for (let k = 0; k < FACING_VEC.length; k++) {
+      const v = FACING_VEC[k]!;
+      const dot = dr * v[0] + dc * v[1];
+      const dd = dot > 0 ? d : dot < 0 ? back : side;
+      if (dd > per[k + 1]![i]!) per[k + 1]![i] = dd;
+    }
   };
   const nextTurn = s.turnNumber + 1;
   for (const e of alive(s, attacker)) {
-    per.fill(0);
+    for (const a of per) a.fill(0);
+    withFacing = full || e.type === 'mage' || e.type === 'catapult';
     // Куда юнит дойдёт за полный запас очков (без учёта разворота).
     const rem = new Int8Array(N).fill(-1);
     const start = idx(e.row, e.col);
@@ -441,6 +476,8 @@ export function threatMap(s: GameState, attacker: Player): ThreatMap {
       if (r < 1) continue;
       const pr = Math.floor(p / COLS);
       const pc = p % COLS;
+      fromR = pr;
+      fromC = pc;
       const onTower = t.tower[p] === 1;
       switch (e.type) {
         case 'knight':
@@ -497,27 +534,31 @@ export function threatMap(s: GameState, attacker: Player): ThreatMap {
     }
     // Вливаем удар этого юнита в «тройку сильнейших» по каждой клетке.
     const isFar = e.type === 'mage' || e.type === 'catapult';
-    for (let i = 0; i < N; i++) {
-      let d = per[i]!;
-      if (isFar && d > far[i]!) far[i] = d;
-      if (d <= 0) continue;
-      for (let k = 0; k < 3; k++) {
-        if (d > top[k]![i]!) {
-          const tmp = top[k]![i]!;
-          top[k]![i] = d;
-          d = tmp;
+    for (let l = 0; l < L; l++)
+      for (let i = 0; i < N; i++) {
+        let d = per[l]![i]!;
+        if (d <= 0) continue;
+        if (isFar && d > far[l]![i]!) far[l]![i] = d;
+        for (let k = 0; k < 3; k++) {
+          if (d > top[k]![l]![i]!) {
+            const tmp = top[k]![l]![i]!;
+            top[k]![l]![i] = d;
+            d = tmp;
+          }
         }
       }
-    }
   }
-  const dmg = new Float32Array(N);
-  for (let i = 0; i < N; i++) dmg[i] = top[0]![i]! + top[1]![i]! + top[2]![i]!;
-  const m: ThreatMap = { attacker, dmg, far };
+  const sum = (l: number): Float32Array => {
+    const out = new Float32Array(N);
+    for (let i = 0; i < N; i++) out[i] = top[0]![l]![i]! + top[1]![l]![i]! + top[2]![l]![i]!;
+    return out;
+  };
+  const dmgF = FACINGS.map((_, k) => sum(k + 1));
+  const m: ThreatMap = { attacker, dmg: sum(0), far: far[0]!, dmgF, farF: far.slice(1) };
   if (threatCache.size > 128) threatCache.clear();
   threatCache.set(key, m);
   return m;
 }
-
 /** Сколько прочности у «типичного» врага, которого надо убить в ответ. */
 const TYPICAL_EFF = 7;
 /** Средняя ценность вражеского юнита при размене. */
@@ -528,9 +569,22 @@ const TYPICAL_WORTH = 3.5;
  * `support` — моя карта ударов: если клетку прикрывают мои юниты, тот, кто
  * убьёт этот юнит, сам встанет под ответный удар — это размен, а не потеря.
  */
+/** Векторы взгляда в порядке FACINGS (up, down, left, right). */
+const FACING_VEC: ReadonlyArray<readonly [number, number]> = FACINGS.map((f) =>
+  f === 'up' ? [-1, 0] : f === 'down' ? [1, 0] : f === 'left' ? [0, -1] : [0, 1],
+);
+
+/** Индекс слоя угрозы для взгляда юнита (удар сбоку/в спину сильнее). */
+const facingIdx = (u: SerializedUnit): number => FACINGS.indexOf(facingOf(u));
+
+/** Угроза юниту в его клетке с учётом того, куда он смотрит. */
+export function threatOn(tm: ThreatMap, u: SerializedUnit): number {
+  return tm.dmgF[facingIdx(u)]![idx(u.row, u.col)]!;
+}
+
 export function unitDanger(s: GameState, u: SerializedUnit, tm: ThreatMap, support?: ThreatMap): number {
   if (u.hp <= 0) return 0;
-  const dmg = tm.dmg[idx(u.row, u.col)]!;
+  const dmg = threatOn(tm, u);
   if (dmg <= 0) return 0;
   // Щит мага: удар уходит в энергию мага-стража (1 к 1). Если энергии не
   // хватает — по правилам гибнет сам маг, а не прикрытый юнит. Враг этим
@@ -547,14 +601,35 @@ export function unitDanger(s: GameState, u: SerializedUnit, tm: ThreatMap, suppo
   const worth = unitWorth(u);
   if (dmg < eff) return worth * 0.35 * (dmg / eff);
   // Убьют издалека — это не размен: ответить стрелку нечем.
-  if (!support || tm.far[idx(u.row, u.col)]! >= eff) return worth;
+  if (!support || tm.farF[facingIdx(u)]![idx(u.row, u.col)]! >= eff) return worth;
   const back = 0.7 * TYPICAL_WORTH * Math.min(1, support.dmg[idx(u.row, u.col)]! / TYPICAL_EFF);
   return Math.max(0.25 * worth, worth - back);
 }
 
+/**
+ * Опасность для всех юнитов игрока. Щит считается по стражу целиком: энергия
+ * мага-стража одна на всех, кого он прикрывает, и враг может бить по
+ * нескольким прикрытым юнитам подряд. Если сумма возможных ударов больше
+ * энергии стража — под угрозой сам страж (так ИИ однажды потерял мага:
+ * удары 12 и 20 по отдельности «влезали» в 20 энергии, а вместе — нет).
+ */
 export function totalDanger(s: GameState, p: Player, tm: ThreatMap, support?: ThreatMap): number {
   let d = 0;
-  for (const u of alive(s, p)) d += unitDanger(s, u, tm, support);
+  const load = new Map<number, number>();
+  for (const u of alive(s, p)) {
+    const warder = u.wardedBy != null ? s.units.find((m) => m.id === u.wardedBy && m.hp > 0) : undefined;
+    if (!warder) {
+      d += unitDanger(s, u, tm, support);
+      continue;
+    }
+    const dmg = threatOn(tm, u);
+    if (dmg > 0) load.set(warder.id, (load.get(warder.id) ?? 0) + dmg);
+  }
+  for (const [id, sum] of load) {
+    const warder = s.units.find((m) => m.id === id)!;
+    const energy = warder.energy ?? 0;
+    d += sum > energy ? unitWorth(warder) + ENERGY_WORTH * energy : ENERGY_WORTH * sum * 0.5;
+  }
   return d;
 }
 

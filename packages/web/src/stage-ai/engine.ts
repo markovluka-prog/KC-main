@@ -85,7 +85,7 @@ const farCache = new WeakMap<ThreatMap, ThreatMap>();
 function farOnly(tm: ThreatMap): ThreatMap {
   let f = farCache.get(tm);
   if (!f) {
-    f = { attacker: tm.attacker, dmg: tm.far, far: tm.far };
+    f = { attacker: tm.attacker, dmg: tm.far, far: tm.far, dmgF: tm.farF, farF: tm.farF };
     farCache.set(tm, f);
   }
   return f;
@@ -137,7 +137,7 @@ export function scoreAll(
 ): Scored[] {
   const { op } = ctx;
   const tm0 = threatMap(s, op);
-  const myTm0 = threatMap(s, me);
+  const myTm0 = threatMap(s, me, false);
   const danger0 = totalDanger(s, me, tm0, myTm0);
   const pressure0 = totalDanger(s, op, farOnly(myTm0), tm0);
   const matMe0 = material(s, me);
@@ -173,7 +173,7 @@ export function scoreAll(
 
     const mat = material(s2, me) - matMe0 - (material(s2, op) - matOp0);
     const opTm = threatMap(s2, op);
-    const myTm = threatMap(s2, me);
+    const myTm = threatMap(s2, me, false);
     const risk = -(totalDanger(s2, me, opTm, myTm) - danger0);
     // Зеркало риска: сколько ценности врага я смогу снять следующим ходом
     // УДАРОМ ИЗДАЛЕКА (маг, катапульта). Это ведёт мага на дистанцию удара по

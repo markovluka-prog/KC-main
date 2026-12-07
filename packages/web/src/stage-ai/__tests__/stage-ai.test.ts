@@ -10,7 +10,7 @@ import {
   type SerializedUnit,
   type TerrainCell,
 } from '@kc/game-rules';
-import { idx, pathInfo, raceOf, threatMap, unitTurns } from '../analyze.js';
+import { idx, pathInfo, raceOf, threatMap, totalDanger, unitTurns } from '../analyze.js';
 import { DEFAULT_CONFIG } from '../config.js';
 import { chooseTurn, explainTurn } from '../engine.js';
 
@@ -99,6 +99,45 @@ describe('этап 1: гонка и пути', () => {
     const tm = threatMap(s, 2);
     expect(tm.dmg[idx(10, 12)]).toBe(5); // шаг (1 очко) + удар (1 очко)
     expect(tm.dmg[idx(10, 13)]).toBe(0);
+  });
+
+  it('угроза учитывает взгляд цели: сбоку ×1.25, в спину ×2', () => {
+    // Лучник (урон 3) зажат горами — стреляет только с места, по клетке на 2 выше.
+    const archer = mk({ id: 1, player: 1, type: 'archer', row: 10, col: 10 });
+    const walls: TerrainCell[] = [
+      [9, 10],
+      [11, 10],
+      [10, 9],
+      [10, 11],
+    ].map(([row, col]) => ({ row: row!, col: col!, type: 'mountain' as const }));
+    const s = state([archer], walls);
+    const tm = threatMap(s, 1);
+    const cell = idx(8, 10); // цель выше лучника: удар приходит снизу
+    const [up, down, left, right] = tm.dmgF.map((a) => a[cell]);
+    expect(down).toBe(3); // смотрит на лучника — удар в лицо
+    expect(up).toBe(6); // спиной к лучнику — ×2
+    expect(left).toBe(4); // боком — 3 × 1.25 = 3.75 → 4
+    expect(right).toBe(4);
+  });
+
+  it('энергия мага-стража одна на всех прикрытых: два удара по 8 пробивают 10 энергии', () => {
+    // Каждый удар по отдельности (8 ≤ 10) щит выдержал бы, а вместе (16 > 10) —
+    // нет, и по правилам гибнет сам страж. Так ИИ терял мага в реальной партии.
+    const warder = mk({ id: 1, player: 2, type: 'mage', row: 18, col: 2, energy: 10, maxEnergy: 20 });
+    const a = mk({ id: 2, player: 2, type: 'knight', row: 12, col: 5, wardedBy: 1 });
+    const b = mk({ id: 3, player: 2, type: 'knight', row: 12, col: 15, wardedBy: 1 });
+    const s = state([
+      warder,
+      a,
+      b,
+      mk({ id: 4, player: 1, type: 'catapult', row: 7, col: 5, damage: 8 }), // бьёт только по a
+      mk({ id: 5, player: 1, type: 'catapult', row: 7, col: 15, damage: 8 }), // только по b
+    ]);
+    const tm = threatMap(s, 1);
+    expect(tm.dmg[idx(12, 5)]).toBe(8);
+    expect(tm.dmg[idx(12, 15)]).toBe(8);
+    // Под угрозой страж целиком (ценность мага ≥ 2), а не «по 8 энергии».
+    expect(totalDanger(s, 2, tm)).toBeGreaterThan(2);
   });
 });
 
