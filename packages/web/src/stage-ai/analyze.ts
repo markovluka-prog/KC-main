@@ -70,13 +70,25 @@ function terrainKey(s: GameState): string {
   let k = '';
   for (const t of s.terrain) k += t.type[0]! + (t.row * COLS + t.col) + ',';
   k += '|';
-  for (const c of s.constructions ?? []) k += c.kind[0]! + (c.row * COLS + c.col) + ':' + c.progress + ',';
+  for (const c of s.constructions ?? [])
+    k += c.kind[0]! + (c.row * COLS + c.col) + ':' + c.progress + ',';
   k += '|';
   for (const t of s.towers) k += t.row * COLS + t.col + ',';
   return k;
 }
 
+// Состояние не меняется на месте, поэтому рельеф можно запомнить за объектом.
+const terrainByState = new WeakMap<GameState, Terrain>();
+
 export function terrainOf(s: GameState): Terrain {
+  const known = terrainByState.get(s);
+  if (known) return known;
+  const t = terrainOfKey(s);
+  terrainByState.set(s, t);
+  return t;
+}
+
+function terrainOfKey(s: GameState): Terrain {
   const key = terrainKey(s);
   const hit = terrainCache.get(key);
   if (hit) return hit;
@@ -125,7 +137,13 @@ function zoneMask(s: GameState, owner: Player): Uint8Array {
   return m;
 }
 
-function buildEdges(t: Terrain, kind: MoverKind, moves: number, canBridge: boolean, cfg: StageConfig): number[][] {
+function buildEdges(
+  t: Terrain,
+  kind: MoverKind,
+  moves: number,
+  canBridge: boolean,
+  cfg: StageConfig,
+): number[][] {
   const out: number[][] = Array.from({ length: N }, () => []);
   const enter = (v: number): number => {
     if (t.block[v]) return Infinity;
@@ -271,7 +289,14 @@ export const alive = (s: GameState, p: Player): SerializedUnit[] =>
 
 export function unitField(s: GameState, u: SerializedUnit, cfg: StageConfig): Field {
   const canBridge = s.units.some((k) => k.player === u.player && k.hp > 0 && k.type === 'knight');
-  return fieldFor(s, u.player, u.type === 'cavalry' ? 'cav' : 'walk', Math.max(1, u.maxMoves), canBridge, cfg);
+  return fieldFor(
+    s,
+    u.player,
+    u.type === 'cavalry' ? 'cav' : 'walk',
+    Math.max(1, u.maxMoves),
+    canBridge,
+    cfg,
+  );
 }
 
 /** Сколько ходов юниту до зоны вражеского замка (дробно). */
@@ -354,7 +379,8 @@ export const UNIT_TURNS_CAP = 15;
  */
 export function armyTurns(s: GameState, p: Player, cfg: StageConfig): Map<number, number> {
   const m = new Map<number, number>();
-  for (const u of alive(s, p)) m.set(u.id, Math.min(UNIT_TURNS_CAP, unitTurns(s, u, cfg)) + 0.5 * siegeTurns(s, u, cfg));
+  for (const u of alive(s, p))
+    m.set(u.id, Math.min(UNIT_TURNS_CAP, unitTurns(s, u, cfg)) + 0.5 * siegeTurns(s, u, cfg));
   return m;
 }
 
@@ -395,12 +421,14 @@ export interface ThreatMap {
 }
 
 const threatCache = new Map<string, ThreatMap>();
+const unitThreatCache = new Map<string, Float32Array[]>();
 
 function attackerKey(s: GameState, p: Player): string {
   let k = `${p}|${s.turnNumber}|`;
   // Только юниты атакующего: ходы защитника карту угроз не меняют (свои
   // юниты для неё проходимы), поэтому она переиспользуется для всех кандидатов.
-  for (const u of s.units) if (u.hp > 0 && u.player === p) k += `${u.id}:${u.row},${u.col},${u.damage},${u.energy ?? ''};`;
+  for (const u of s.units)
+    if (u.hp > 0 && u.player === p) k += `${u.id}:${u.row},${u.col},${u.damage},${u.energy ?? ''};`;
   return k + terrainOf(s).key;
 }
 
@@ -448,95 +476,125 @@ export function threatMap(s: GameState, attacker: Player, full = true): ThreatMa
   };
   const nextTurn = s.turnNumber + 1;
   for (const e of alive(s, attacker)) {
-    for (const a of per) a.fill(0);
     withFacing = full || e.type === 'mage' || e.type === 'catapult';
-    // Куда юнит дойдёт за полный запас очков (без учёта разворота).
-    const rem = new Int8Array(N).fill(-1);
-    const start = idx(e.row, e.col);
-    const moves = e.maxMoves;
-    rem[start] = moves;
-    const q = [start];
-    while (q.length) {
-      const u = q.shift()!;
-      const ur = Math.floor(u / COLS);
-      const uc = u % COLS;
-      if (rem[u]! <= 0) continue;
-      for (const [dr, dc] of DIRS) {
-        const nr = ur + dr;
-        const nc = uc + dc;
-        if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) continue;
-        const v = idx(nr, nc);
-        if (t.block[v] || t.river[v] || occ[v] || rem[v]! >= rem[u]! - 1) continue;
-        rem[v] = rem[u]! - 1;
-        q.push(v);
-      }
-    }
-    for (let p = 0; p < N; p++) {
-      const r = rem[p]!;
-      if (r < 1) continue;
-      const pr = Math.floor(p / COLS);
-      const pc = p % COLS;
-      fromR = pr;
-      fromC = pc;
-      const onTower = t.tower[p] === 1;
-      switch (e.type) {
-        case 'knight':
-          for (const [dr, dc] of DIRS) mark(pr + dr, pc + dc, e.damage);
-          break;
-        case 'samurai':
-          for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (dr || dc) mark(pr + dr, pc + dc, e.damage);
-          break;
-        case 'cavalry':
-          if (r >= 2) for (const [dr, dc] of DIRS) mark(pr + dr, pc + dc, e.damage);
-          break;
-        case 'archer': {
-          const rad = onTower ? ARCHER_SQUARE_RADIUS_TOWER : ARCHER_SQUARE_RADIUS;
-          for (let dr = -rad; dr <= rad; dr++)
-            for (let dc = -rad; dc <= rad; dc++)
-              if ((dr || dc) && Math.max(Math.abs(dr), Math.abs(dc)) <= r) mark(pr + dr, pc + dc, e.damage);
-          break;
+    const canDrain =
+      e.type === 'mage' &&
+      s.units.some(
+        (o) =>
+          o.hp > 1 &&
+          o.id !== e.id &&
+          Math.max(Math.abs(o.row - e.row), Math.abs(o.col - e.col)) === 1,
+      );
+    // Вклад юнита зависит только от него самого, рельефа и своих юнитов в
+    // радиусе его хода (они перекрывают путь) — его можно переиспользовать.
+    let uk = `${e.type},${e.row},${e.col},${e.damage},${e.maxMoves},${e.energy ?? ''},${e.maxEnergy ?? ''},${withFacing ? 1 : 0},${nextTurn <= MAGE_PASSIVE_TURNS ? 1 : 0},${canDrain ? 1 : 0}|`;
+    for (const o of s.units)
+      if (
+        o.hp > 0 &&
+        o.player === attacker &&
+        o !== e &&
+        Math.abs(o.row - e.row) + Math.abs(o.col - e.col) <= e.maxMoves
+      )
+        uk += `${o.row},${o.col};`;
+    uk += t.key;
+    let mine = unitThreatCache.get(uk);
+    if (!mine) {
+      for (const a of per) a.fill(0);
+      // Куда юнит дойдёт за полный запас очков (без учёта разворота).
+      const rem = new Int8Array(N).fill(-1);
+      const start = idx(e.row, e.col);
+      const moves = e.maxMoves;
+      rem[start] = moves;
+      const q = [start];
+      while (q.length) {
+        const u = q.shift()!;
+        const ur = Math.floor(u / COLS);
+        const uc = u % COLS;
+        if (rem[u]! <= 0) continue;
+        for (const [dr, dc] of DIRS) {
+          const nr = ur + dr;
+          const nc = uc + dc;
+          if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) continue;
+          const v = idx(nr, nc);
+          if (t.block[v] || t.river[v] || occ[v] || rem[v]! >= rem[u]! - 1) continue;
+          rem[v] = rem[u]! - 1;
+          q.push(v);
         }
-        case 'crossbow':
-          if (r >= 2)
+      }
+      for (let p = 0; p < N; p++) {
+        const r = rem[p]!;
+        if (r < 1) continue;
+        const pr = Math.floor(p / COLS);
+        const pc = p % COLS;
+        fromR = pr;
+        fromC = pc;
+        const onTower = t.tower[p] === 1;
+        switch (e.type) {
+          case 'knight':
+            for (const [dr, dc] of DIRS) mark(pr + dr, pc + dc, e.damage);
+            break;
+          case 'samurai':
             for (let dr = -1; dr <= 1; dr++)
-              for (let dc = -1; dc <= 1; dc++)
-                if (dr || dc) for (let k = 1; k <= 2; k++) mark(pr + dr * k, pc + dc * k, e.damage);
-          break;
-        case 'catapult': {
-          const max = onTower ? Math.round(CATAPULT_MAX_RANGE * TOWER_RANGE_MULTIPLIER) : CATAPULT_MAX_RANGE;
-          for (let dr = -max; dr <= max; dr++)
-            for (let dc = -max; dc <= max; dc++) {
-              const d = Math.abs(dr) + Math.abs(dc);
-              if (d >= CATAPULT_MIN_RANGE && d <= max) mark(pr + dr, pc + dc, e.damage);
-            }
-          break;
-        }
-        case 'mage': {
-          // Маг бьёт на любое расстояние: урон = энергия − расстояние (Чебышёв).
-          // Энергия к его ходу: текущая + восстановление + одна подзарядка
-          // (mage-drain) от соседа, у которого больше 1 HP.
-          if (nextTurn <= MAGE_PASSIVE_TURNS || p !== start) break;
-          const canDrain = s.units.some(
-            (o) => o.hp > 1 && o.id !== e.id && Math.max(Math.abs(o.row - e.row), Math.abs(o.col - e.col)) === 1,
-          );
-          const energy = Math.min(
-            e.maxEnergy ?? MAGE_MAX_ENERGY,
-            (e.energy ?? 0) + MAGE_ENERGY_REGEN_PER_TURN + (canDrain ? MAGE_DRAIN_ENERGY_PER_HP : 0),
-          );
-          for (let rr = 0; rr < ROWS; rr++)
-            for (let cc = 0; cc < COLS; cc++) {
-              const d = Math.max(Math.abs(rr - pr), Math.abs(cc - pc));
-              mark(rr, cc, energy - d);
-            }
-          break;
+              for (let dc = -1; dc <= 1; dc++) if (dr || dc) mark(pr + dr, pc + dc, e.damage);
+            break;
+          case 'cavalry':
+            if (r >= 2) for (const [dr, dc] of DIRS) mark(pr + dr, pc + dc, e.damage);
+            break;
+          case 'archer': {
+            const rad = onTower ? ARCHER_SQUARE_RADIUS_TOWER : ARCHER_SQUARE_RADIUS;
+            for (let dr = -rad; dr <= rad; dr++)
+              for (let dc = -rad; dc <= rad; dc++)
+                if ((dr || dc) && Math.max(Math.abs(dr), Math.abs(dc)) <= r)
+                  mark(pr + dr, pc + dc, e.damage);
+            break;
+          }
+          case 'crossbow':
+            if (r >= 2)
+              for (let dr = -1; dr <= 1; dr++)
+                for (let dc = -1; dc <= 1; dc++)
+                  if (dr || dc)
+                    for (let k = 1; k <= 2; k++) mark(pr + dr * k, pc + dc * k, e.damage);
+            break;
+          case 'catapult': {
+            const max = onTower
+              ? Math.round(CATAPULT_MAX_RANGE * TOWER_RANGE_MULTIPLIER)
+              : CATAPULT_MAX_RANGE;
+            for (let dr = -max; dr <= max; dr++)
+              for (let dc = -max; dc <= max; dc++) {
+                const d = Math.abs(dr) + Math.abs(dc);
+                if (d >= CATAPULT_MIN_RANGE && d <= max) mark(pr + dr, pc + dc, e.damage);
+              }
+            break;
+          }
+          case 'mage': {
+            // Маг бьёт на любое расстояние: урон = энергия − расстояние (Чебышёв).
+            // Энергия к его ходу: текущая + восстановление + одна подзарядка
+            // (mage-drain) от соседа, у которого больше 1 HP.
+            if (nextTurn <= MAGE_PASSIVE_TURNS || p !== start) break;
+            const energy = Math.min(
+              e.maxEnergy ?? MAGE_MAX_ENERGY,
+              (e.energy ?? 0) +
+                MAGE_ENERGY_REGEN_PER_TURN +
+                (canDrain ? MAGE_DRAIN_ENERGY_PER_HP : 0),
+            );
+            for (let rr = 0; rr < ROWS; rr++)
+              for (let cc = 0; cc < COLS; cc++) {
+                const d = Math.max(Math.abs(rr - pr), Math.abs(cc - pc));
+                mark(rr, cc, energy - d);
+              }
+            break;
+          }
         }
       }
+      if (unitThreatCache.size > 4096) unitThreatCache.clear();
+      mine = per.map((a) => a.slice());
+      unitThreatCache.set(uk, mine);
     }
     // Вливаем удар этого юнита в «тройку сильнейших» по каждой клетке.
     const isFar = e.type === 'mage' || e.type === 'catapult';
     for (let l = 0; l < L; l++)
       for (let i = 0; i < N; i++) {
-        let d = per[l]![i]!;
+        let d = mine[l]![i]!;
         if (d <= 0) continue;
         if (isFar && d > far[l]![i]!) far[l]![i] = d;
         for (let k = 0; k < 3; k++) {
@@ -582,7 +640,26 @@ export function threatOn(tm: ThreatMap, u: SerializedUnit): number {
   return tm.dmgF[facingIdx(u)]![idx(u.row, u.col)]!;
 }
 
-export function unitDanger(s: GameState, u: SerializedUnit, tm: ThreatMap, support?: ThreatMap): number {
+/**
+ * Опасность для мага-стража, по которому придётся `load` урона (сумма ударов
+ * по всем, кого он прикрывает). Больше энергии — маг гибнет. Плавно, с
+ * запасом в 2 энергии: при скачке «0 или вся ценность» шаг мага назад
+ * (−1 к удару) ничего не стоил, и на карте 100 маг потратил оба хода на
+ * снятие щитов с других, а не отошёл на клетку, где выжил бы.
+ */
+function warderDanger(mage: SerializedUnit, load: number): number {
+  const energy = mage.energy ?? 0;
+  const lost = unitWorth(mage) + ENERGY_WORTH * energy;
+  const share = Math.min(1, Math.max(0, (load - energy + 2) / 4));
+  return share * lost + (1 - share) * ENERGY_WORTH * Math.min(load, energy) * 0.5;
+}
+
+export function unitDanger(
+  s: GameState,
+  u: SerializedUnit,
+  tm: ThreatMap,
+  support?: ThreatMap,
+): number {
   if (u.hp <= 0) return 0;
   const dmg = threatOn(tm, u);
   if (dmg <= 0) return 0;
@@ -591,11 +668,7 @@ export function unitDanger(s: GameState, u: SerializedUnit, tm: ThreatMap, suppo
   // пользуется: бьёт ровно сильнее, чем у мага осталось энергии.
   if (u.wardedBy != null) {
     const mage = s.units.find((m) => m.id === u.wardedBy && m.hp > 0);
-    if (mage) {
-      const energy = mage.energy ?? 0;
-      if (energy >= dmg) return ENERGY_WORTH * dmg * 0.5;
-      return unitWorth(mage) + ENERGY_WORTH * energy;
-    }
+    if (mage) return warderDanger(mage, dmg);
   }
   const eff = u.hp + u.armor;
   const worth = unitWorth(u);
@@ -618,7 +691,8 @@ export function totalDanger(s: GameState, p: Player, tm: ThreatMap, support?: Th
   const load = new Map<number, number>();
   const farKills: number[] = [];
   for (const u of alive(s, p)) {
-    const warder = u.wardedBy != null ? s.units.find((m) => m.id === u.wardedBy && m.hp > 0) : undefined;
+    const warder =
+      u.wardedBy != null ? s.units.find((m) => m.id === u.wardedBy && m.hp > 0) : undefined;
     if (!warder) {
       const x = unitDanger(s, u, tm, support);
       if (tm.farF[facingIdx(u)]![idx(u.row, u.col)]! >= u.hp + u.armor) farKills.push(x);
@@ -630,8 +704,7 @@ export function totalDanger(s: GameState, p: Player, tm: ThreatMap, support?: Th
   }
   for (const [id, sum] of load) {
     const warder = s.units.find((m) => m.id === id)!;
-    const energy = warder.energy ?? 0;
-    d += sum > energy ? unitWorth(warder) + ENERGY_WORTH * energy : ENERGY_WORTH * sum * 0.5;
+    d += warderDanger(warder, sum);
   }
   // Издалека (маг, катапульта) за ход убивают по одному: маг тратит на удар
   // всю энергию. Раньше в зоне мага «гибли» все сразу, и удар по магу врага,
@@ -665,7 +738,10 @@ export function mageDuelRisk(s: GameState, p: Player): number {
   let r = 0;
   for (const m of alive(s, p)) {
     if (m.type !== 'mage') continue;
-    const shield = Math.min(m.maxEnergy ?? MAGE_MAX_ENERGY, (m.energy ?? 0) + MAGE_ENERGY_REGEN_PER_TURN);
+    const shield = Math.min(
+      m.maxEnergy ?? MAGE_MAX_ENERGY,
+      (m.energy ?? 0) + MAGE_ENERGY_REGEN_PER_TURN,
+    );
     let worst = 0;
     for (const e of foes) {
       const charge = Math.min(
@@ -673,7 +749,10 @@ export function mageDuelRisk(s: GameState, p: Player): number {
         (e.energy ?? 0) + 2 * MAGE_ENERGY_REGEN_PER_TURN + MAGE_DRAIN_ENERGY_PER_HP,
       );
       // Маг врага подойдёт на 2 клетки.
-      const dist = Math.max(0, Math.max(Math.abs(m.row - e.row), Math.abs(m.col - e.col)) - e.maxMoves);
+      const dist = Math.max(
+        0,
+        Math.max(Math.abs(m.row - e.row), Math.abs(m.col - e.col)) - e.maxMoves,
+      );
       worst = Math.max(worst, charge - dist);
     }
     const guard = m.wardedBy === m.id ? shield : 0;
@@ -723,7 +802,8 @@ export function pathInfo(s: GameState, p: Player, cfg: StageConfig, maxRunners =
       const e = f.out[a]!;
       for (let k = 0; k < e.length; k += 2) {
         const b = e[k]!;
-        if (Math.abs(fwd[a]! + e[k + 1]! - fwd[b]!) < EPS && fwd[b]! + f.dist[b]! <= D + EPS) cntF[b]! += cntF[a]!;
+        if (Math.abs(fwd[a]! + e[k + 1]! - fwd[b]!) < EPS && fwd[b]! + f.dist[b]! <= D + EPS)
+          cntF[b]! += cntF[a]!;
       }
     }
     on.sort((a, b) => f.dist[a]! - f.dist[b]!);

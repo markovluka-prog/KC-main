@@ -8,9 +8,14 @@
  * Переменные: ARENA_GAMES, ARENA_LEVEL (easy|medium|hard|impossible — и для
  * нового, и для старого ИИ), ARENA_OLD (уровень старого, если другой),
  * ARENA_MAX_TURNS (по умолчанию 160 полуходов, дальше — ничья), ARENA_SEED,
- * ARENA_CFG — JSON с переопределением весов нового ИИ, например '{"wPressure":0}'.
+ * ARENA_CFG — JSON с переопределением весов нового ИИ, например '{"wPressure":0}',
+ * ARENA_MIN — доля очков нового (0..1), ниже которой прогон падает.
+ *
+ * Быстрая проверка перед коммитом (4 партии на «сложном», нужно ≥ 75%):
+ *
+ *   pnpm --filter @kc/web arena:check
  */
-import { it } from 'vitest';
+import { expect, it } from 'vitest';
 import {
   BEAM_DIFFICULTY,
   applyAction,
@@ -33,6 +38,7 @@ const LEVEL = env('LEVEL', 'medium');
 const OLD = env('OLD', LEVEL) as BeamDifficulty;
 const MAX_TURNS = Number(env('MAX_TURNS', '160'));
 const SEED0 = Number(env('SEED', '100'));
+const MIN = Number(env('MIN', '0'));
 
 const aliveCount = (s: GameState, p: Player): number => s.units.filter((u) => u.player === p && u.hp > 0).length;
 
@@ -92,6 +98,7 @@ it(
         `Время хода: новый ${Math.round(ms.new / Math.max(1, ms.newTurns))} мс (макс ${ms.newMax}), ` +
         `старый ${Math.round(ms.old / Math.max(1, ms.oldTurns))} мс (макс ${ms.oldMax}).`,
     );
+    expect(score, `новый ИИ набрал ${(score * 100).toFixed(0)}% — меньше порога ${(MIN * 100).toFixed(0)}%`).toBeGreaterThanOrEqual(MIN);
   },
   60 * 60 * 1000,
 );

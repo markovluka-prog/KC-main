@@ -24,6 +24,7 @@ import {
   type GameState,
   type Player,
   type Rng,
+  type SerializedUnit,
   type ServerAction,
 } from '@kc/game-rules';
 import {
@@ -37,6 +38,7 @@ import {
   raceOf,
   threatMap,
   totalDanger,
+  threatOn,
   mageDuelRisk,
   type PathInfo,
   type Race,
@@ -128,6 +130,17 @@ function enemyNear(s: GameState, me: Player, row: number, col: number, r: number
   return s.units.some((u) => u.player !== me && u.hp > 0 && Math.max(Math.abs(u.row - row), Math.abs(u.col - col)) <= r);
 }
 
+/** Доля продвижения, которая засчитывается шагу под смертельный удар. */
+const DOOMED_STEP_SHARE = 0.25;
+
+/** Юнит убьют следующим ходом: удар не меньше прочности и щит не спасёт. */
+function doomed(s: GameState, u: SerializedUnit, opTm: ThreatMap): boolean {
+  const dmg = threatOn(opTm, u);
+  if (dmg < u.hp + u.armor) return false;
+  const warder = u.wardedBy != null ? s.units.find((m) => m.id === u.wardedBy && m.hp > 0) : undefined;
+  return !warder || (warder.energy ?? 0) < dmg;
+}
+
 export function scoreAll(
   s: GameState,
   me: Player,
@@ -190,8 +203,16 @@ export function scoreAll(
     else if (a.kind === 'craft-armor') econ = cfg.wCraftArmor;
 
     const parts: Parts = { dev, progress, block, bottleneck, material: mat, risk, pressure, econ };
+    let positional =
+      (cfg.wRace / 3) * (ctx.kDev * (dev + cfg.wProgress * progress) + ctx.kBlock * (block + cfg.wBottleneck * bottleneck));
+    // Шаг под смертельный удар почти ничего не даёт гонке: юнит не дойдёт.
+    // Риск такой шаг не штрафует, если юнит и до шага был обречён, — так
+    // конник шёл вперёд под мага врага (карта 100) вместо того, чтобы отойти.
+    if (positional > 0 && u0 && u1 && (u0.row !== u1.row || u0.col !== u1.col) && doomed(s2, u1, opTm)) {
+      positional *= DOOMED_STEP_SHARE;
+    }
     let score =
-      (cfg.wRace / 3) * (ctx.kDev * (dev + cfg.wProgress * progress) + ctx.kBlock * (block + cfg.wBottleneck * bottleneck)) +
+      positional +
       cfg.wMaterial * mat +
       cfg.wRisk * risk +
       cfg.wPressure * pressure +
